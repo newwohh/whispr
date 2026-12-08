@@ -24,26 +24,13 @@ function Chats() {
   const navigate = useNavigate();
 
   const currentUser = user?.user || { name: "Guest", id: "0" };
-  const allUsers = Array.isArray(user?.users)
-    ? user.users
-    : [
-        { name: "Sarah Connor", id: "1" },
-        { name: "Alex Rivera", id: "2" },
-        { name: "Elena Rostova", id: "3" },
-        { name: "Marcus Vance", id: "4" },
-      ];
-
-  const filteredUsers = allUsers.filter((u) =>
-    u.name?.toLowerCase().includes(search.toLowerCase())
+  const allUsers = user?.token?.access && Array.isArray(user.users) ? user.users : [];
+  const filteredUsers = allUsers.filter((account) =>
+    account.id !== currentUser.id && account.name?.toLowerCase().includes(search.toLowerCase())
   );
 
-  const handleSelect = (currName) => {
-    const twovtwochat = (currentUser.name || "user") + currName;
-    const userSelected = twovtwochat.split("").sort().join("");
-    setSelectedUser({
-      selectedUid: userSelected,
-      name: currName,
-    });
+  const handleSelect = (account) => {
+    setSelectedUser({ selectedUid: String(account.id), name: account.name });
   };
 
   const getInitials = (name) => {
@@ -232,12 +219,12 @@ function Chats() {
         }}
       >
         {filteredUsers.map((userItem, i) => {
-          const isSelected = userItem.name === selectedUser.name;
+          const isSelected = String(userItem.id) === selectedUser.selectedUid;
           return (
             <ListItemButton
               key={userItem.id || i}
               selected={isSelected}
-              onClick={() => handleSelect(userItem.name)}
+              onClick={() => handleSelect(userItem)}
               sx={{
                 borderRadius: "8px",
                 padding: "9px 12px",

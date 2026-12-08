@@ -3,9 +3,11 @@ import Background from "../Background/Background";
 import { Box } from "@mui/material";
 import SendMessage from "./SendMessage";
 import Chats from "./Chats";
+import { ChatsContext } from "../../context/ChatContext";
 import { UserContext } from "../../context/UserContext";
 
 function ChatMain() {
+  const { user } = useContext(ChatsContext);
   const { selectedUser } = useContext(UserContext);
   const hasSelectedUser = Boolean(selectedUser?.name);
 
@@ -61,7 +63,7 @@ function ChatMain() {
             minWidth: 0,
           }}
         >
-          <SendMessage />
+          <SendMessage key={`${user?.user?.id ?? ""}:${selectedUser?.selectedUid ?? ""}`} />
         </Box>
       </Box>
     </Box>

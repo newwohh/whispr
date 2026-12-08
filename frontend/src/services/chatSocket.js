@@ -1,136 +1,168 @@
 import { backendBaseUrl, backendWsUrl } from "../constants/constants";
 
-const cleanBaseUrl = (backendBaseUrl || "http://localhost:8000").replace(/\/+$/, "");
-const cleanWsUrl = (backendWsUrl || "ws://localhost:8000").replace(/\/+$/, "");
+const cleanBaseUrl = backendBaseUrl.replace(/\/+$/, "");
+const cleanWsUrl = backendWsUrl.replace(/\/+$/, "");
+const ACK_TIMEOUT = 5000;
+export const MAX_MESSAGE_LENGTH = 4000;
 
-/**
- * Creates and manages a WebSocket connection to a chat room.
- *
- * @param {string} roomName - The chat room identifier (e.g. 'world' or sorted direct chat id)
- * @param {object} callbacks - Event callbacks: onMessage, onTyping, onConnect, onDisconnect
- * @returns {object} Controller with send, sendTyping, and close methods
- */
-export function createChatSocket(roomName = "world", { onMessage, onTyping, onConnect, onDisconnect } = {}) {
-  const wsUrl = `${cleanWsUrl}/ws/chat/${encodeURIComponent(roomName)}/`;
-  let socket = null;
-  let isClosedExplicitly = false;
-  let reconnectTimer = null;
-  let pingTimer = null;
+export function createChatSocket(roomName, {
+  accessToken, onMessage, onHistory, onTyping, onConnect, onDisconnect,
+} = {}) {
+  const wsUrl = `${cleanWsUrl}/ws/chat/${roomName}/`;
+  const pending = new Map();
+  let socket;
+  let closed = false;
+  let ready = false;
+  let reconnectTimer;
+  let pingTimer;
+  let pongTimer;
+  let attempts = 0;
 
-  const startPingInterval = () => {
-    if (pingTimer) clearInterval(pingTimer);
-    pingTimer = setInterval(() => {
-      if (socket && socket.readyState === WebSocket.OPEN) {
-        socket.send(JSON.stringify({ type: "ping" }));
+  function settle(id, result, error) {
+    const request = pending.get(id);
+    if (!request) return;
+    clearTimeout(request.timer);
+    pending.delete(id);
+    if (error) request.reject(error);
+    else request.resolve(result);
+  }
+
+  function stopHeartbeat() {
+    clearInterval(pingTimer);
+    clearTimeout(pongTimer);
+  }
+
+  function connect() {
+    socket = new WebSocket(wsUrl);
+    const current = socket;
+    const send = (data) => current.send(JSON.stringify(data));
+
+    current.onmessage = (event) => {
+      if (closed) return;
+      let data;
+      try {
+        data = JSON.parse(event.data);
+      } catch {
+        return;
       }
-    }, 25000);
-  };
+      switch (data?.type) {
+        case "auth_required":
+          send({ type: "authenticate", accessToken });
+          break;
+        case "connection_established":
+          ready = true;
+          attempts = 0;
+          send({ type: "fetch_history" });
+          pingTimer = setInterval(() => {
+            if (current.readyState !== WebSocket.OPEN) return;
+            send({ type: "ping" });
+            pongTimer = setTimeout(() => current.close(), 10000);
+          }, 25000);
+          onConnect?.();
+          break;
+        case "pong":
+          clearTimeout(pongTimer);
+          break;
+        case "history":
+          if (Array.isArray(data.messages)) onHistory?.(data.messages);
+          break;
+        case "chat_message":
+          onMessage?.(data);
+          break;
+        case "typing":
+          onTyping?.(data);
+          break;
+        case "ack":
+          if (data.message?.id === data.id) settle(data.id, data.message);
+          break;
+        case "error":
+          if (data.code === "temporary_error") settle(data.id, null);
+          else settle(data.id, null, new Error(data.message));
+          break;
+        default:
+          break;
+      }
+    };
 
-  const stopPingInterval = () => {
-    if (pingTimer) {
-      clearInterval(pingTimer);
-      pingTimer = null;
-    }
-  };
-
-  const connect = () => {
-    try {
-      socket = new WebSocket(wsUrl);
-
-      socket.onopen = () => {
-        startPingInterval();
-        if (onConnect) onConnect();
-      };
-
-      socket.onmessage = (event) => {
-        try {
-          const data = JSON.parse(event.data);
-          if (data.type === "pong") {
-            return;
-          }
-          if (
-            (data.type === "chat_message" || data.type === "message" || data.text || data.message) &&
-            onMessage
-          ) {
-            onMessage(data);
-          } else if (data.type === "typing" && onTyping) {
-            onTyping(data);
-          }
-        } catch (err) {
-          console.error("Error parsing WebSocket message:", err);
-        }
-      };
-
-      socket.onclose = () => {
-        stopPingInterval();
-        if (onDisconnect) onDisconnect();
-        if (!isClosedExplicitly) {
-          // Attempt reconnect after 2.5 seconds
-          reconnectTimer = setTimeout(connect, 2500);
-        }
-      };
-
-      socket.onerror = (err) => {
-        console.warn("WebSocket encountered error:", err);
-      };
-    } catch (err) {
-      console.error("Failed to establish WebSocket connection:", err);
-    }
-  };
+    current.onclose = (event) => {
+      ready = false;
+      stopHeartbeat();
+      for (const id of pending.keys()) settle(id, null);
+      if (closed) return;
+      onDisconnect?.(event.code);
+      if (event.code === 1008) return;
+      const delay = Math.min(30000, 1000 * 2 ** attempts++);
+      reconnectTimer = setTimeout(connect, delay * (0.5 + Math.random() * 0.5));
+    };
+  }
 
   connect();
 
   return {
-    send: (payload) => {
-      const msgData = {
-        type: "chat_message",
-        ...payload,
-      };
-      if (socket && socket.readyState === WebSocket.OPEN) {
-        socket.send(JSON.stringify(msgData));
-        return true;
-      }
-      return false;
+    send(payload) {
+      if (!ready || socket.readyState !== WebSocket.OPEN) return Promise.resolve(null);
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => settle(payload.id, null), ACK_TIMEOUT);
+        pending.set(payload.id, { resolve, reject, timer });
+        try {
+          socket.send(JSON.stringify({ ...payload, type: "chat_message" }));
+        } catch {
+          settle(payload.id, null);
+        }
+      });
     },
-    sendTyping: (username, isTyping = true) => {
-      if (socket && socket.readyState === WebSocket.OPEN) {
-        socket.send(JSON.stringify({
-          type: "typing",
-          username,
-          is_typing: isTyping,
-        }));
-      }
-    },
-    close: () => {
-      isClosedExplicitly = true;
-      stopPingInterval();
-      if (reconnectTimer) clearTimeout(reconnectTimer);
-      if (socket) {
-        socket.close();
-      }
+    close() {
+      closed = true;
+      stopHeartbeat();
+      clearTimeout(reconnectTimer);
+      for (const id of pending.keys()) settle(id, null, new Error("Conversation closed"));
+      socket.close();
     },
   };
 }
 
-/**
- * Fetches message history for a given room from MongoDB via the REST API.
- */
-export async function fetchRoomMessages(roomName = "world") {
-  try {
-    const url = roomName === "world"
-      ? `${cleanBaseUrl}/api/messages/?room=world`
-      : `${cleanBaseUrl}/api/chats/${encodeURIComponent(roomName)}/messages/`;
+function chatMessagesUrl(room) {
+  return cleanBaseUrl + (room === "world" ? "/api/messages/" : `/api/chats/${room}/messages/`);
+}
 
-    const res = await fetch(url);
-    if (!res.ok) {
-      throw new Error(`Failed to fetch messages: ${res.statusText}`);
-    }
-    const data = await res.json();
-    return data.messages || [];
-  } catch (err) {
-    console.error("fetchRoomMessages error:", err);
-    return [];
+function authorizationHeaders(accessToken) {
+  return accessToken ? { Authorization: `Bearer ${accessToken}` } : {};
+}
+
+export async function fetchChatHistory(room, accessToken, signal) {
+  const response = await fetch(chatMessagesUrl(room), {
+    headers: authorizationHeaders(accessToken),
+    signal,
+  });
+  if (!response.ok) throw new Error("Chat history could not be loaded");
+  const history = await response.json();
+  return history.messages;
+}
+
+export async function sendChatMessage(socket, room, payload, accessToken) {
+  const acknowledged = await socket?.send(payload);
+  if (acknowledged) return acknowledged;
+
+  const response = await fetch(chatMessagesUrl(room), {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...authorizationHeaders(accessToken) },
+    body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(10000),
+  });
+  if (!response.ok) {
+    const error = await response.json().catch(() => null);
+    throw new Error(error?.error || "Message could not be sent");
   }
+  const result = await response.json();
+  return room === "world" ? result : result.message;
+}
+
+export function mergeChatMessages(previous, received) {
+  const byId = new Map(previous.map((message) => [message.id, message]));
+  for (const message of received) byId.set(message.id, message);
+  return [...byId.values()].sort((left, right) =>
+    new Date(left.date) - new Date(right.date) || (left.id < right.id ? -1 : Number(left.id > right.id))
+  );
 }
 
 /**

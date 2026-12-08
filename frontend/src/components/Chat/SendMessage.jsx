@@ -1,6 +1,7 @@
 import React, { useContext, useEffect, useRef, useState } from "react";
 import { UserContext } from "../../context/UserContext";
 import {
+  Alert,
   Avatar,
   Box,
   IconButton,
@@ -17,17 +18,19 @@ import EmojiEmotionsOutlinedIcon from "@mui/icons-material/EmojiEmotionsOutlined
 import SendRoundedIcon from "@mui/icons-material/SendRounded";
 import ArrowBackRoundedIcon from "@mui/icons-material/ArrowBackRounded";
 import ChatBubbleOutlineRoundedIcon from "@mui/icons-material/ChatBubbleOutlineRounded";
-import DoneAllRoundedIcon from "@mui/icons-material/DoneAllRounded";
+import DoneRoundedIcon from "@mui/icons-material/DoneRounded";
 import PublicRoundedIcon from "@mui/icons-material/PublicRounded";
 import { useNavigate } from "react-router-dom";
-import { createChatSocket, fetchRoomMessages } from "../../services/chatSocket";
-import { backendBaseUrl } from "../../constants/constants";
+import { createChatSocket, fetchChatHistory, MAX_MESSAGE_LENGTH, mergeChatMessages, sendChatMessage } from "../../services/chatSocket";
 
 function SendMessage() {
   const [showEmoji, setShowEmoji] = useState(false);
   const [text, setText] = useState("");
   const [messages, setMessages] = useState([]);
   const [isConnected, setIsConnected] = useState(false);
+  const [isSending, setIsSending] = useState(false);
+  const [sendError, setSendError] = useState("");
+  const retryMessage = useRef(null);
   const messagesEndRef = useRef(null);
   const inputRef = useRef(null);
   const socketRef = useRef(null);
@@ -35,108 +38,67 @@ function SendMessage() {
   const { user } = useContext(ChatsContext);
   const navigate = useNavigate();
 
-  const currentUser = user?.user?.name || "Guest";
-  const isUserSelected = Boolean(selectedUser?.name && selectedUser?.selectedUid);
+  const currentUser = String(user?.user?.id ?? "");
+  const accessToken = user?.token?.access;
+  const recipient = selectedUser?.selectedUid;
+  const isUserSelected = Boolean(accessToken && selectedUser?.name && /^[1-9]\d*$/.test(recipient));
+  const room = `direct/${recipient}`;
 
   useEffect(() => {
-    if (!isUserSelected) {
-      setMessages([]);
-      return;
-    }
-
-    const roomId = selectedUser.selectedUid;
-
-    // 1. Fetch initial message history from MongoDB
-    fetchRoomMessages(roomId).then((history) => {
-      if (history) {
-        setMessages(
-          history.map((m) => ({
-            id: m.id,
-            text: m.text || m.message,
-            senderId: m.senderId || m.username,
-            date: m.date,
-          }))
-        );
-      }
-    });
-
-    // 2. Connect to real-time WebSocket for this direct conversation
-    socketRef.current = createChatSocket(roomId, {
-      onConnect: () => {
-        setIsConnected(true);
-      },
-      onDisconnect: () => {
-        setIsConnected(false);
-      },
-      onMessage: (data) => {
-        const msgText = data.text || data.message;
-        const sender = data.senderId || data.username;
-        if (msgText) {
-          setMessages((prev) => {
-            // Avoid duplicate message if ID already exists
-            if (data.id && prev.some((m) => m.id === data.id)) return prev;
-            return [
-              ...prev,
-              {
-                id: data.id || uuid(),
-                text: msgText,
-                senderId: sender,
-                date: data.date,
-              },
-            ];
-          });
-        }
-      },
-    });
-
-    return () => {
-      if (socketRef.current) {
-        socketRef.current.close();
-      }
+    if (!isUserSelected) return;
+    const receive = (incoming) => {
+      setMessages((previous) => mergeChatMessages(previous, incoming));
     };
-  }, [selectedUser, isUserSelected]);
+    const socket = createChatSocket(room, {
+      accessToken,
+      onConnect: () => setIsConnected(true),
+      onDisconnect: (code) => {
+        setIsConnected(false);
+        if (code === 1008) setSendError("Conversation unavailable. Sign in again to reconnect.");
+      },
+      onMessage: (item) => receive([item]),
+      onHistory: receive,
+    });
+    socketRef.current = socket;
+    const historyRequest = new AbortController();
+    fetchChatHistory(room, accessToken, historyRequest.signal)
+      .then((history) => { if (!historyRequest.signal.aborted) receive(history); })
+      .catch(() => { /* WebSocket history also loads when the connection is ready. */ });
+    return () => {
+      historyRequest.abort();
+      socketRef.current = null;
+      socket.close();
+    };
+  }, [accessToken, isUserSelected, room]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages]);
 
   const handleSend = async () => {
-    if (!text.trim() || !isUserSelected) return;
-
     const messageText = text.trim();
-    setText("");
+    if (!messageText || !isUserSelected || isSending) return;
 
-    const msgPayload = {
-      id: uuid(),
-      text: messageText,
-      message: messageText,
-      senderId: currentUser,
-      username: currentUser,
-      recipientId: selectedUser.name,
-      date: new Date().toISOString(),
-    };
-
+    const payload = retryMessage.current?.text === messageText
+      ? retryMessage.current
+      : { id: uuid(), text: messageText };
+    retryMessage.current = payload;
+    setIsSending(true);
+    setSendError("");
     try {
-      // Send directly over WebSocket
-      const sent = socketRef.current?.send(msgPayload);
-
-      // If socket not yet ready, post to REST endpoint (which persists in MongoDB and broadcasts)
-      if (!sent) {
-        await fetch(`${backendBaseUrl}/api/chats/${selectedUser.selectedUid}/messages/`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(msgPayload),
-        });
-      }
+      const saved = await sendChatMessage(socketRef.current, room, payload, accessToken);
+      setMessages((previous) => mergeChatMessages(previous, [saved]));
+      retryMessage.current = null;
+      setText("");
     } catch (error) {
-      console.error("Failed to send message:", error);
-      // Optimistic update
-      setMessages((prev) => [...prev, msgPayload]);
+      setSendError(error.message || "Message could not be sent");
+    } finally {
+      setIsSending(false);
     }
   };
 
   const handleEmojiClick = (emojiData) => {
-    if (emojiData && emojiData.emoji) {
+    if (!isSending && emojiData?.emoji && text.length + emojiData.emoji.length <= MAX_MESSAGE_LENGTH) {
       setText((prev) => prev + emojiData.emoji);
     }
   };
@@ -403,7 +365,7 @@ function SendMessage() {
                         </Typography>
                       )}
                       {isMe && (
-                        <DoneAllRoundedIcon
+                        <DoneRoundedIcon titleAccess="Saved by server"
                           sx={{ fontSize: 13, color: "rgba(0, 0, 0, 0.7)" }}
                         />
                       )}
@@ -454,6 +416,7 @@ function SendMessage() {
           )}
         </AnimatePresence>
 
+        {sendError && <Alert severity="error" sx={{ mb: 1 }}>{sendError}</Alert>}
         <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
           <IconButton
             onClick={() => setShowEmoji(!showEmoji)}
@@ -472,6 +435,8 @@ function SendMessage() {
             size="small"
             placeholder={`Message ${selectedName}...`}
             value={text}
+            disabled={isSending}
+            inputProps={{ maxLength: MAX_MESSAGE_LENGTH }}
             onChange={(e) => setText(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.shiftKey) {
@@ -490,7 +455,8 @@ function SendMessage() {
 
           <IconButton
             onClick={handleSend}
-            disabled={!text.trim()}
+            aria-label="Send message"
+            disabled={!text.trim() || isSending}
             sx={{
               width: 38,
               height: 38,

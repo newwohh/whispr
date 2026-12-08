@@ -17,24 +17,7 @@ Whispr Chat is a real-time messaging platform that allows users to connect, chat
 
 ## Installation
 
-To run Whispr Chat locally, follow these steps:
-
-1. Clone the repository:
-   ```
-   git clone https://github.com/newwohh/whispr-chat-frontend.git
-   ```
-2. Change to the project directory:
-   ```
-   cd src
-   ```
-3. Install the dependencies:
-   ```
-   npm install
-   ```
-4. Start the development server:
-   ```
-   npm start
-   ```
+From the existing checkout, follow the [root development guide](../README.md#development) to start the API and install and run the React app. Set `REACT_APP_BACKEND_URL` to your API origin. Set `REACT_APP_WS_URL` only when WebSockets use a separate origin.
 
 ## Usage
 

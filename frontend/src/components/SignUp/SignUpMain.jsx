@@ -66,7 +66,6 @@ function SignUpMain() {
           password2: passwordConfirm,
           tc: "True",
         }),
-        credentials: "include",
       });
 
       const response = await request.json();

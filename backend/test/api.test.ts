@@ -1,5 +1,11 @@
 import { describe, it, expect } from "bun:test";
 import { handleHttpRequest } from "../src/app";
+import { getTokensForUser, registerUser } from "../src/services/auth";
+import type { ChatMessage } from "../src/types";
+
+function json<T>(response: Response): Promise<T> {
+  return response.json() as Promise<T>;
+}
 
 describe("ChatAPITests", () => {
   it("GET /api/health should return healthy status and mongo stats", async () => {
@@ -7,7 +13,7 @@ describe("ChatAPITests", () => {
     const res = await handleHttpRequest(req);
     expect(res.status).toBe(200);
 
-    const data = await res.json();
+    const data = await json<{ status: string; websocket_support: boolean; mongodb: { status: string } }>(res);
     expect(data.status).toBe("healthy");
     expect(data.websocket_support).toBe(true);
     expect(data.mongodb).toBeDefined();
@@ -25,21 +31,21 @@ describe("ChatAPITests", () => {
     });
     const postRes = await handleHttpRequest(postReq);
     expect(postRes.status).toBe(201);
-    const postData = await postRes.json();
+    const postData = await json<ChatMessage>(postRes);
     expect(postData.text).toBe("Test world chat message from Bun");
     expect(postData.senderId).toBe("testuser");
 
     const getReq = new Request("http://localhost:8000/api/messages/");
     const getRes = await handleHttpRequest(getReq);
     expect(getRes.status).toBe(200);
-    const getData = await getRes.json();
+    const getData = await json<{ room: string; messages: ChatMessage[] }>(getRes);
     expect(getData.room).toBe("world");
     expect(Array.isArray(getData.messages)).toBe(true);
-    expect(getData.messages.some((m: any) => m.text === "Test world chat message from Bun")).toBe(true);
+    expect(getData.messages.some((m) => m.text === "Test world chat message from Bun")).toBe(true);
   });
 
   it("POST & GET /api/chats/:room_id/messages/ for room discussion", async () => {
-    const roomId = "general_discussion_bun_" + Date.now();
+    const roomId = "public-general_discussion_bun_" + Date.now();
 
     const postReq = new Request(`http://localhost:8000/api/chats/${roomId}/messages/`, {
       method: "POST",
@@ -51,39 +57,46 @@ describe("ChatAPITests", () => {
     });
     const postRes = await handleHttpRequest(postReq);
     expect(postRes.status).toBe(201);
-    const postData = await postRes.json();
+    const postData = await json<{ status: string; message: ChatMessage }>(postRes);
     expect(postData.status).toBe("success");
     expect(postData.message.text).toBe("Hello room from Bun!");
 
     const getReq = new Request(`http://localhost:8000/api/chats/${roomId}/messages/`);
     const getRes = await handleHttpRequest(getReq);
     expect(getRes.status).toBe(200);
-    const getData = await getRes.json();
+    const getData = await json<{ room_id: string; messages: ChatMessage[] }>(getRes);
     expect(getData.room_id).toBe(roomId);
-    expect(getData.messages.some((m: any) => m.text === "Hello room from Bun!")).toBe(true);
+    expect(getData.messages.some((m) => m.text === "Hello room from Bun!")).toBe(true);
   });
 
-  it("POST & GET /api/chats/direct/:other_user/messages/ 1-on-1 direct messages", async () => {
-    const otherUser = "recipient_user_bun";
-    const postReq = new Request(`http://localhost:8000/api/chats/direct/${otherUser}/messages/`, {
+  it("authorizes direct messages using the signed account and isolates other users", async () => {
+    const [sender, recipient, outsider] = await Promise.all(["sender", "recipient", "outsider"].map((name) =>
+      registerUser({ email: `${name}-${crypto.randomUUID()}@example.com`, name, password: "local-test-password" })
+    ));
+    const access = async (account: typeof sender) => `Bearer ${(await getTokensForUser(account)).access}`;
+    const url = `http://localhost:8000/api/chats/direct/${recipient.id}/messages/`;
+    const body = JSON.stringify({ senderId: outsider.id, text: "Private DM from Bun" });
+    const post = await handleHttpRequest(new Request(url, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        senderId: "testuser",
-        text: "Private DM from Bun",
-      }),
-    });
-    const postRes = await handleHttpRequest(postReq);
-    expect(postRes.status).toBe(201);
-    const postData = await postRes.json();
-    expect(postData.status).toBe("success");
+      headers: { "Content-Type": "application/json", Authorization: await access(sender) },
+      body,
+    }));
+    expect(post.status).toBe(201);
+    const saved = await json<{ room_id: string; message: ChatMessage }>(post);
+    expect(saved.message.senderId).toBe(String(sender.id));
+    expect(saved.message.recipientId).toBe(String(recipient.id));
 
-    const getReq = new Request(`http://localhost:8000/api/chats/direct/${otherUser}/messages/?user=testuser`);
-    const getRes = await handleHttpRequest(getReq);
-    expect(getRes.status).toBe(200);
-    const getData = await getRes.json();
-    expect(getData.participants).toEqual(["testuser", otherUser]);
-    expect(getData.messages.some((m: any) => m.text === "Private DM from Bun")).toBe(true);
+    const reverseUrl = `http://localhost:8000/api/chats/direct/${sender.id}/messages/`;
+    const reader = await handleHttpRequest(new Request(reverseUrl, { headers: { Authorization: await access(recipient) } }));
+    expect((await json<{ messages: ChatMessage[] }>(reader)).messages).toHaveLength(1);
+    expect((await handleHttpRequest(new Request(url))).status).toBe(401);
+    const refresh = (await getTokensForUser(recipient)).refresh;
+    expect((await handleHttpRequest(new Request(reverseUrl, { headers: { Authorization: `Bearer ${refresh}` } }))).status).toBe(401);
+
+    const other = await handleHttpRequest(new Request(url, { headers: { Authorization: await access(outsider) } }));
+    expect((await json<{ messages: ChatMessage[] }>(other)).messages).toHaveLength(0);
+    const raw = `http://localhost:8000/api/chats/${saved.room_id}/messages/`;
+    expect((await handleHttpRequest(new Request(raw))).status).toBe(404);
   });
 
   it("POST /api/signup/ and /api/login/ flow", async () => {
@@ -101,7 +114,7 @@ describe("ChatAPITests", () => {
     });
     const signupRes = await handleHttpRequest(signupReq);
     expect(signupRes.status).toBe(201);
-    const signupData = await signupRes.json();
+    const signupData = await json<{ message: string; token: unknown }>(signupRes);
     expect(signupData.message).toBe("success");
     expect(signupData.token).toBeDefined();
 
@@ -115,7 +128,7 @@ describe("ChatAPITests", () => {
     });
     const loginRes = await handleHttpRequest(loginReq);
     expect(loginRes.status).toBe(200);
-    const loginData = await loginRes.json();
+    const loginData = await json<{ msg: string; user: { email: string }; token: unknown; users: unknown }>(loginRes);
     expect(loginData.msg).toBe("login success");
     expect(loginData.user.email).toBe(uniqueEmail);
     expect(loginData.token).toBeDefined();

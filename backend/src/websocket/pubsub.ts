@@ -1,13 +1,15 @@
 import type { Server } from "bun";
 import Redis from "ioredis";
+import type { ChatMessage, WebSocketSessionData } from "../types";
 import { CONFIG } from "../config";
 import { sanitizeGroupName } from "../db/mongodb";
 
-let bunServer: Server<any> | null = null;
+const instanceId = crypto.randomUUID();
+let bunServer: Server<WebSocketSessionData> | null = null;
 let redisPub: Redis | null = null;
 let redisSub: Redis | null = null;
 
-export function setBunServer(server: Server<any>) {
+export function setBunServer(server: Server<WebSocketSessionData>) {
   bunServer = server;
 }
 
@@ -34,13 +36,16 @@ export function initRedisPubSub() {
     });
 
     redisSub.connect().then(() => {
-      redisSub?.psubscribe("chat_*", (err) => {
+      redisSub?.psubscribe("whispr_v1_chat_*", (err) => {
         if (err) console.warn("Redis psubscribe warning:", err);
       });
 
       redisSub?.on("pmessage", (_pattern, channel, message) => {
-        if (bunServer) {
-          bunServer.publish(channel, message);
+        try {
+          const { origin, payload } = JSON.parse(message);
+          if (origin !== instanceId && typeof payload === "string") bunServer?.publish(channel, payload);
+        } catch {
+          console.warn("Invalid Redis chat event");
         }
       });
     }).catch(() => {
@@ -51,9 +56,9 @@ export function initRedisPubSub() {
   }
 }
 
-export function broadcastToRoom(roomId: string, messageData: any) {
+function broadcastToRoom(roomId: string, messageData: object) {
   const topic = sanitizeGroupName(roomId);
-  const payloadStr = typeof messageData === "string" ? messageData : JSON.stringify(messageData);
+  const payloadStr = JSON.stringify(messageData);
 
   // Broadcast locally via Bun native pub/sub
   if (bunServer) {
@@ -62,8 +67,17 @@ export function broadcastToRoom(roomId: string, messageData: any) {
 
   // Also publish to Redis if available
   if (redisPub && redisPub.status === "ready") {
-    redisPub.publish(topic, payloadStr).catch((e) => {
+    redisPub.publish(topic, JSON.stringify({ origin: instanceId, payload: payloadStr })).catch((e) => {
       console.warn("Redis publish error:", e);
     });
   }
+}
+
+export function publishMessage(message: ChatMessage) {
+  broadcastToRoom(message.room_id, {
+    ...message,
+    type: "chat_message",
+    message: message.text,
+    username: message.senderId,
+  });
 }

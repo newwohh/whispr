@@ -1,165 +1,94 @@
-import { Hono } from "hono";
-import {
-  saveMessage,
-  getMessages,
-  getUserConversations,
-  getAllChats,
-  generateDirectRoomId,
-} from "../db/mongodb";
-import { broadcastToRoom } from "../websocket/pubsub";
+import { Hono, type Context } from "hono";
+import { bodyLimit } from "hono/body-limit";
+import { findUserById } from "../db/sqlite";
+import { getMessages, getUserConversations, MessageConflictError, saveMessage } from "../db/mongodb";
+import { accountId, chatSession, directRoom, historyLimit, isPublicRoom, messageFields, publicName } from "../services/chat";
+import { publishMessage } from "../websocket/pubsub";
 
 export const chatRouter = new Hono();
+chatRouter.use("*", async (c, next) => {
+  c.header("Cache-Control", "no-store");
+  await next();
+});
+chatRouter.use("*", bodyLimit({ maxSize: 32 * 1024 }));
 
-// Helper to broadcast chat messages to WebSocket subscribers
-function broadcastMessage(roomId: string, messageData: any) {
-  broadcastToRoom(roomId, {
-    type: "chat_message",
-    id: messageData.id,
-    text: messageData.text,
-    message: messageData.text,
-    senderId: messageData.senderId,
-    username: messageData.senderId,
-    recipientId: messageData.recipientId || null,
-    date: messageData.date,
-    room_id: roomId,
-  });
+async function authenticatedAccount(c: Context) {
+  const session = await chatSession(c.req.header("Authorization")?.match(/^Bearer ([^\s]+)$/i)?.[1]);
+  return session?.account;
 }
 
-// World chat / backward compatible message endpoint
+async function persist(c: Context, room: string, body: unknown, senderId: string, recipientId?: string) {
+  const fields = messageFields(body);
+  if (!fields) return c.json({ error: "Invalid message text or ID" }, 400);
+  try {
+    const message = await saveMessage({ ...fields, room_id: room, sender_id: senderId, recipient_id: recipientId });
+    publishMessage(message);
+    return message;
+  } catch (error) {
+    if (error instanceof MessageConflictError) return c.json({ error: error.message }, 409);
+    throw error;
+  }
+}
+
 chatRouter.get("/messages", async (c) => {
-  const roomId = c.req.query("room") || "world";
-  const limit = parseInt(c.req.query("limit") || "100", 10);
-  const messages = await getMessages(roomId, limit);
-  return c.json({
-    room: roomId,
-    messages,
-  }, 200);
+  const room = c.req.query("room") || "world";
+  if (!isPublicRoom(room)) return c.json({ error: "Room not found" }, 404);
+  return c.json({ room, messages: await getMessages(room, historyLimit(c.req.query("limit"))) });
 });
 
 chatRouter.post("/messages", async (c) => {
-  const body = await c.req.json().catch(() => ({}));
-  const username = body.username || body.senderId || "Anonymous";
-  const text = body.message || body.text || "";
-  const roomId = body.room || body.room_id || "world";
-  const msgId = body.id;
-  const dateStr = body.date;
-
-  if (!text.trim()) {
-    return c.json({ error: "Message text is required" }, 400);
-  }
-
-  const saved = await saveMessage({
-    room_id: roomId,
-    sender_id: username,
-    text,
-    message_id: msgId,
-    date: dateStr,
-  });
-
-  broadcastMessage(roomId, saved);
-  return c.json(saved, 201);
+  const body = await c.req.json().catch(() => null);
+  const room = body?.room ?? body?.room_id ?? "world";
+  if (!isPublicRoom(room)) return c.json({ error: "Room not found" }, 404);
+  const message = await persist(c, room, body, publicName(body?.username ?? body?.senderId));
+  return message instanceof Response ? message : c.json(message, 201);
 });
 
-// List conversations
 chatRouter.get("/chats", async (c) => {
-  const username = c.req.query("username");
-  const conversations = username
-    ? await getUserConversations(username)
-    : await getAllChats();
-
-  return c.json({
-    conversations,
-  }, 200);
+  const account = await authenticatedAccount(c);
+  if (!account) return c.json({ error: "Sign in required" }, 401);
+  const conversations = await getUserConversations(String(account), true);
+  return c.json({ conversations });
 });
 
-// Room messages
 chatRouter.get("/chats/:room_id/messages", async (c) => {
-  const roomId = c.req.param("room_id");
-  const limit = parseInt(c.req.query("limit") || "100", 10);
-  const messages = await getMessages(roomId, limit);
-  return c.json({
-    room_id: roomId,
-    messages,
-  }, 200);
+  const room = c.req.param("room_id");
+  if (!isPublicRoom(room)) return c.json({ error: "Room not found" }, 404);
+  return c.json({ room_id: room, messages: await getMessages(room, historyLimit(c.req.query("limit"))) });
 });
 
 chatRouter.post("/chats/:room_id/messages", async (c) => {
-  const roomId = c.req.param("room_id");
-  const body = await c.req.json().catch(() => ({}));
-  const sender = body.senderId || body.username || "Anonymous";
-  const text = body.text || body.message || "";
-  const recipient = body.recipientId || body.recipient || null;
-  const msgId = body.id;
-  const dateStr = body.date;
-
-  if (!text.trim()) {
-    return c.json({ error: "Message cannot be empty" }, 400);
-  }
-
-  const saved = await saveMessage({
-    room_id: roomId,
-    sender_id: sender,
-    text,
-    recipient_id: recipient,
-    message_id: msgId,
-    date: dateStr,
-  });
-
-  broadcastMessage(roomId, saved);
-  return c.json({
-    message: saved,
-    status: "success",
-  }, 201);
+  const room = c.req.param("room_id");
+  if (!isPublicRoom(room)) return c.json({ error: "Room not found" }, 404);
+  const body = await c.req.json().catch(() => null);
+  const message = await persist(c, room, body, publicName(body?.username ?? body?.senderId));
+  return message instanceof Response ? message : c.json({ message, status: "success" }, 201);
 });
 
-// 1-on-1 Direct messages
 chatRouter.get("/chats/direct/:other_user/messages", async (c) => {
-  const otherUser = c.req.param("other_user");
-  const currentUser = c.req.query("user");
-
-  if (!currentUser) {
-    return c.json(
-      { error: "User query parameter is required (e.g. ?user=username)" },
-      400
-    );
+  const account = await authenticatedAccount(c);
+  if (!account) return c.json({ error: "Sign in required" }, 401);
+  const recipient = accountId(c.req.param("other_user"));
+  if (!recipient || recipient === account || !findUserById(recipient)?.is_active) {
+    return c.json({ error: "Recipient not found" }, 404);
   }
-
-  const roomId = generateDirectRoomId(currentUser, otherUser);
-  const limit = parseInt(c.req.query("limit") || "100", 10);
-  const messages = await getMessages(roomId, limit);
-
+  const room = directRoom(account, recipient);
   return c.json({
-    room_id: roomId,
-    participants: [currentUser, otherUser],
-    messages,
-  }, 200);
+    room_id: room,
+    participants: [String(account), String(recipient)],
+    messages: await getMessages(room, historyLimit(c.req.query("limit"))),
+  });
 });
 
 chatRouter.post("/chats/direct/:other_user/messages", async (c) => {
-  const otherUser = c.req.param("other_user");
-  const body = await c.req.json().catch(() => ({}));
-  const currentUser = body.senderId || body.username;
-  const text = body.text || body.message || "";
-
-  if (!currentUser) {
-    return c.json({ error: "senderId or username is required" }, 400);
+  const account = await authenticatedAccount(c);
+  if (!account) return c.json({ error: "Sign in required" }, 401);
+  const recipient = accountId(c.req.param("other_user"));
+  if (!recipient || recipient === account || !findUserById(recipient)?.is_active) {
+    return c.json({ error: "Recipient not found" }, 404);
   }
-  if (!text.trim()) {
-    return c.json({ error: "Message text is required" }, 400);
-  }
-
-  const roomId = generateDirectRoomId(currentUser, otherUser);
-  const saved = await saveMessage({
-    room_id: roomId,
-    sender_id: currentUser,
-    text,
-    recipient_id: otherUser,
-  });
-
-  broadcastMessage(roomId, saved);
-  return c.json({
-    room_id: roomId,
-    message: saved,
-    status: "success",
-  }, 201);
+  const room = directRoom(account, recipient);
+  const body = await c.req.json().catch(() => null);
+  const message = await persist(c, room, body, String(account), String(recipient));
+  return message instanceof Response ? message : c.json({ room_id: room, message, status: "success" }, 201);
 });

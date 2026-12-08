@@ -57,7 +57,6 @@ function LoginMain() {
           email: email.trim(),
           password: password,
         }),
-        credentials: "include",
       });
 
       const response = await request.json();

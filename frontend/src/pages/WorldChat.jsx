@@ -1,5 +1,6 @@
 import React, { useContext, useEffect, useRef, useState } from "react";
 import {
+  Alert,
   Avatar,
   Box,
   Button,
@@ -19,12 +20,11 @@ import { ChatsContext } from "../context/ChatContext";
 import ArrowBackRoundedIcon from "@mui/icons-material/ArrowBackRounded";
 import PublicRoundedIcon from "@mui/icons-material/PublicRounded";
 import SendRoundedIcon from "@mui/icons-material/SendRounded";
-import DoneAllRoundedIcon from "@mui/icons-material/DoneAllRounded";
+import DoneRoundedIcon from "@mui/icons-material/DoneRounded";
 import EditRoundedIcon from "@mui/icons-material/EditRounded";
 import { useNavigate } from "react-router-dom";
 import { titleHandler } from "../actions/actions";
-import { createChatSocket, fetchRoomMessages, formatMessageTime } from "../services/chatSocket";
-import { backendBaseUrl } from "../constants/constants";
+import { createChatSocket, fetchChatHistory, formatMessageTime, MAX_MESSAGE_LENGTH, mergeChatMessages, sendChatMessage } from "../services/chatSocket";
 
 function WorldChat() {
   const { user, setUser } = useContext(ChatsContext);
@@ -38,6 +38,8 @@ function WorldChat() {
   ]);
   const [message, setMessage] = useState("");
   const [isSending, setIsSending] = useState(false);
+  const [sendError, setSendError] = useState("");
+  const retryMessage = useRef(null);
   const [isConnected, setIsConnected] = useState(false);
   const [editNameOpen, setEditNameOpen] = useState(false);
   const [tempName, setTempName] = useState("");
@@ -53,77 +55,33 @@ function WorldChat() {
   useEffect(() => {
     titleHandler("World Chat");
 
-    // 1. Fetch initial message history from MongoDB
-    fetchRoomMessages("world").then((history) => {
-      if (history && history.length > 0) {
-        const formattedHistory = history.map((m) => ({
-          id: m.id || uuid(),
-          username: m.senderId || m.username || "Anonymous",
-          message: m.text || m.message,
-          date: m.date,
-          pending: false,
-        }));
-
-        setMessages([
-          {
-            id: "system-welcome",
-            username: "System",
-            message: "Welcome to Whispr World Chat! Say hello to the globe.",
-            date: new Date().toISOString(),
-          },
-          ...formattedHistory,
-        ]);
-      }
+    const receive = (incoming) => {
+      const records = incoming.map((item) => ({
+        id: item.id,
+        username: item.senderId,
+        message: item.text,
+        date: item.date,
+      }));
+      setMessages((previous) => [
+        previous[0],
+        ...mergeChatMessages(previous.slice(1), records),
+      ]);
+    };
+    const socket = createChatSocket("world", {
+      onConnect: () => setIsConnected(true),
+      onDisconnect: () => setIsConnected(false),
+      onMessage: (item) => receive([item]),
+      onHistory: receive,
     });
-
-    // 2. Establish real-time WebSocket connection to 'world' room
-    chatSocketRef.current = createChatSocket("world", {
-      onConnect: () => {
-        setIsConnected(true);
-      },
-      onDisconnect: () => {
-        setIsConnected(false);
-      },
-      onMessage: (data) => {
-        const incomingText = data.text || data.message;
-        const incomingUser = data.username || data.senderId || "Anonymous";
-        if (!incomingText) return;
-
-        setMessages((prev) => {
-          // Check if message with this ID already exists (e.g. from optimistic send)
-          if (data.id) {
-            const existingIdx = prev.findIndex((m) => m.id === data.id);
-            if (existingIdx !== -1) {
-              const updated = [...prev];
-              updated[existingIdx] = {
-                id: data.id,
-                username: incomingUser,
-                message: incomingText,
-                date: data.date,
-                pending: false,
-              };
-              return updated;
-            }
-          }
-
-          return [
-            ...prev,
-            {
-              id: data.id || uuid(),
-              username: incomingUser,
-              message: incomingText,
-              date: data.date,
-              pending: false,
-            },
-          ];
-        });
-      },
-    });
-
+    chatSocketRef.current = socket;
+    const historyRequest = new AbortController();
+    fetchChatHistory("world", undefined, historyRequest.signal)
+      .then((history) => { if (!historyRequest.signal.aborted) receive(history); })
+      .catch(() => { /* WebSocket history also loads when the connection is ready. */ });
     return () => {
-      if (chatSocketRef.current) {
-        chatSocketRef.current.close();
-      }
+      historyRequest.abort();
+      chatSocketRef.current = null;
+      socket.close();
     };
   }, []);
 
@@ -131,58 +89,32 @@ function WorldChat() {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages]);
 
-  const submit = async (e) => {
-    if (e) e.preventDefault();
-    if (!message.trim() || isSending) return;
-
-    const textToSend = message.trim();
-    setMessage("");
+  const submit = async (event) => {
+    event.preventDefault();
+    const text = message.trim();
+    if (!text || isSending) return;
+    const previousAttempt = retryMessage.current;
+    const payload = previousAttempt?.text === text && previousAttempt.senderId === currentUsername
+      ? previousAttempt
+      : { id: uuid(), text, senderId: currentUsername };
+    retryMessage.current = payload;
     setIsSending(true);
-
-    const clientMsgId = uuid();
-    const nowIso = new Date().toISOString();
-
-    // 1. Optimistic UI update - message appears immediately
-    const optimisticMessage = {
-      id: clientMsgId,
-      username: currentUsername,
-      message: textToSend,
-      date: nowIso,
-      pending: true,
-    };
-
-    setMessages((prev) => [...prev, optimisticMessage]);
-
+    setSendError("");
     try {
-      const payload = {
-        id: clientMsgId,
-        text: textToSend,
-        message: textToSend,
-        senderId: currentUsername,
-        username: currentUsername,
-        room: "world",
-        date: nowIso,
-      };
-
-      // 2. Send over WebSocket if connected
-      const sentOverSocket = chatSocketRef.current?.send(payload);
-
-      // 3. Fallback to REST API if WebSocket is not currently open
-      if (!sentOverSocket) {
-        const res = await fetch(`${backendBaseUrl}/api/messages/`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(payload),
-        });
-
-        if (res.ok) {
-          setMessages((prev) =>
-            prev.map((m) => (m.id === clientMsgId ? { ...m, pending: false } : m))
-          );
-        }
-      }
+      const saved = await sendChatMessage(chatSocketRef.current, "world", payload);
+      setMessages((previous) => [
+        previous[0],
+        ...mergeChatMessages(previous.slice(1), [{
+          id: saved.id,
+          username: saved.senderId,
+          message: saved.text,
+          date: saved.date,
+        }]),
+      ]);
+      retryMessage.current = null;
+      setMessage("");
     } catch (error) {
-      console.error("Failed to dispatch global message:", error);
+      setSendError(error.message || "Message could not be sent");
     } finally {
       setIsSending(false);
     }
@@ -449,10 +381,10 @@ function WorldChat() {
                             {timeStr}
                           </Typography>
                           {isMe && (
-                            <DoneAllRoundedIcon
+                            <DoneRoundedIcon titleAccess="Saved by server"
                               sx={{
                                 fontSize: 13,
-                                color: item.pending ? "rgba(0,0,0,0.3)" : "rgba(0, 0, 0, 0.7)",
+                                color: "rgba(0, 0, 0, 0.7)",
                               }}
                             />
                           )}
@@ -466,6 +398,8 @@ function WorldChat() {
           })}
           <div ref={messagesEndRef} />
         </Box>
+
+        {sendError && <Alert severity="error">{sendError}. Press Send to retry.</Alert>}
 
         {/* Input Bar */}
         <Box
@@ -485,6 +419,8 @@ function WorldChat() {
             size="small"
             placeholder={`Broadcast as @${currentUsername}...`}
             value={message}
+            disabled={isSending}
+            inputProps={{ maxLength: MAX_MESSAGE_LENGTH }}
             onChange={(e) => setMessage(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.shiftKey) {

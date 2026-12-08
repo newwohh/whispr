@@ -1,8 +1,9 @@
 import { describe, it, expect, beforeAll, afterAll } from "bun:test";
 import { handleHttpRequest } from "../src/app";
-import { websocketHandler } from "../src/websocket/handler";
+import { upgradeChatSocket, websocketHandler } from "../src/websocket/handler";
 import { setBunServer } from "../src/websocket/pubsub";
-import { sanitizeGroupName } from "../src/db/mongodb";
+import type { WebSocketSessionData } from "../src/types";
+import { getTokensForUser, registerUser } from "../src/services/auth";
 
 describe("WebSocketTests", () => {
   let server: any;
@@ -10,25 +11,11 @@ describe("WebSocketTests", () => {
 
   beforeAll(() => {
     testPort = 9100 + Math.floor(Math.random() * 800);
-    server = Bun.serve({
+    server = Bun.serve<WebSocketSessionData>({
       port: testPort,
       hostname: "127.0.0.1",
       fetch(req, server) {
-        const url = new URL(req.url);
-        if (url.pathname.startsWith("/ws/chat")) {
-          const match = url.pathname.match(/^\/ws\/chat(?:\/([\w\-]+))?\/?$/);
-          const room = match && match[1] ? match[1] : "world";
-          const topic = sanitizeGroupName(room);
-
-          const upgraded = server.upgrade(req, {
-            data: {
-              room,
-              topic,
-              sessionId: crypto.randomUUID(),
-            },
-          });
-          if (upgraded) return undefined;
-        }
+        if (new URL(req.url).pathname.startsWith("/ws/chat")) return upgradeChatSocket(req, server);
         return handleHttpRequest(req);
       },
       websocket: websocketHandler,
@@ -96,7 +83,7 @@ describe("WebSocketTests", () => {
   });
 
   it("should connect to named room and respond to ping with pong", async () => {
-    const client = await createSocketClient("/ws/chat/pingroom/");
+    const client = await createSocketClient("/ws/chat/public-pingroom/");
     await client.waitForMessage((m) => m.type === "connection_established");
 
     client.ws.send(JSON.stringify({ type: "ping" }));
@@ -106,8 +93,8 @@ describe("WebSocketTests", () => {
   });
 
   it("should broadcast messages to clients in the same room while isolating other rooms", async () => {
-    const roomA = `room_iso_a_${Date.now()}`;
-    const roomB = `room_iso_b_${Date.now()}`;
+    const roomA = `public-room_iso_a_${Date.now()}`;
+    const roomB = `public-room_iso_b_${Date.now()}`;
 
     const clientA1 = await createSocketClient(`/ws/chat/${roomA}/`);
     const clientA2 = await createSocketClient(`/ws/chat/${roomA}/`);
@@ -145,8 +132,44 @@ describe("WebSocketTests", () => {
     clientB.ws.close();
   });
 
+  it("requires authentication before joining a direct room and acknowledges persisted sends", async () => {
+    const [sender, recipient] = await Promise.all(["sender", "recipient"].map((name) =>
+      registerUser({ email: `${name}-${crypto.randomUUID()}@example.com`, name, password: "local-test-password" })
+    ));
+    const unauthenticated = await createSocketClient(`/ws/chat/direct/${recipient.id}/`);
+    await unauthenticated.waitForMessage((m) => m.type === "auth_required");
+    const closed = new Promise<number>((resolve) => {
+      unauthenticated.ws.onclose = (event) => resolve(event.code);
+    });
+    unauthenticated.ws.send(JSON.stringify({ type: "fetch_history" }));
+    expect(await closed).toBe(1008);
+
+    const connect = async (account: typeof sender, peerId: number) => {
+      const client = await createSocketClient(`/ws/chat/direct/${peerId}/`);
+      await client.waitForMessage((m) => m.type === "auth_required");
+      const { access } = await getTokensForUser(account);
+      client.ws.send(JSON.stringify({ type: "authenticate", accessToken: access }));
+      await client.waitForMessage((m) => m.type === "connection_established");
+      return client;
+    };
+    const a = await connect(sender, recipient.id);
+    const b = await connect(recipient, sender.id);
+    try {
+      const id = crypto.randomUUID();
+      a.ws.send(JSON.stringify({ type: "chat_message", id, text: "Hello", senderId: "ignored" }));
+      const ack = await a.waitForMessage((m) => m.type === "ack" && m.id === id);
+      const delivery = await b.waitForMessage((m) => m.type === "chat_message" && m.id === id);
+      expect(ack.message.senderId).toBe(String(sender.id));
+      expect(delivery.senderId).toBe(String(sender.id));
+      expect(a.received.filter((m) => m.type === "chat_message" && m.id === id)).toHaveLength(1);
+    } finally {
+      a.ws.close();
+      b.ws.close();
+    }
+  });
+
   it("should broadcast typing indicators to room peers but not back to sender", async () => {
-    const room = `room_typing_${Date.now()}`;
+    const room = `public-room_typing_${Date.now()}`;
     const sender = await createSocketClient(`/ws/chat/${room}/`);
     const listener = await createSocketClient(`/ws/chat/${room}/`);
 
@@ -178,7 +201,7 @@ describe("WebSocketTests", () => {
   });
 
   it("should fetch history over socket", async () => {
-    const room = `room_hist_${Date.now()}`;
+    const room = `public-room_hist_${Date.now()}`;
     const client = await createSocketClient(`/ws/chat/${room}/`);
     await client.waitForMessage((m) => m.type === "connection_established");
 
@@ -204,7 +227,7 @@ describe("WebSocketTests", () => {
   });
 
   it("should receive real-time broadcast when message is posted via REST API", async () => {
-    const room = `room_rest_ws_${Date.now()}`;
+    const room = `public-room_rest_ws_${Date.now()}`;
     const client = await createSocketClient(`/ws/chat/${room}/`);
     await client.waitForMessage((m) => m.type === "connection_established");
 
@@ -231,7 +254,7 @@ describe("WebSocketTests", () => {
   });
 
   it("should return error frame when invalid JSON is sent", async () => {
-    const client = await createSocketClient(`/ws/chat/err_room/`);
+    const client = await createSocketClient(`/ws/chat/public-err_room/`);
     await client.waitForMessage((m) => m.type === "connection_established");
 
     client.ws.send("{not valid json syntax");

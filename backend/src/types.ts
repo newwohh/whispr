@@ -38,5 +38,9 @@ export interface ChatConversation {
 export interface WebSocketSessionData {
   room: string;
   topic: string;
-  sessionId: string;
+  directRecipient?: number;
+  account?: number;
+  expiresAt?: number;
+  expiryTimer?: ReturnType<typeof setTimeout>;
+  authenticating?: boolean;
 }

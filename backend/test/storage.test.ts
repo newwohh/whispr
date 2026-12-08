@@ -3,9 +3,11 @@ import {
   saveMessage,
   getMessages,
   getUserConversations,
-  generateDirectRoomId,
+  MessageConflictError,
   checkMongoConnection,
 } from "../src/db/mongodb";
+
+import { directRoom } from "../src/services/chat";
 
 describe("MongoStorageTests", () => {
   it("should save and retrieve messages", async () => {
@@ -27,10 +29,17 @@ describe("MongoStorageTests", () => {
   });
 
   it("should generate deterministic direct room id regardless of user order", () => {
-    const room1 = generateDirectRoomId("alice", "bob");
-    const room2 = generateDirectRoomId("bob", "alice");
-    expect(room1).toBe(room2);
-    expect(room1).toBe(Array.from("alicebob").sort().join(""));
+    expect(directRoom(1, 23)).toBe(directRoom(23, 1));
+    expect(directRoom(1, 23)).not.toBe(directRoom(12, 3));
+  });
+
+  it("returns the same stored message for concurrent retries and rejects conflicting IDs", async () => {
+    const room = "public-retries";
+    const params = { room_id: room, sender_id: "alice", text: "Retry me", message_id: crypto.randomUUID() };
+    const [first, retry] = await Promise.all([saveMessage(params), saveMessage(params)]);
+    expect(retry).toEqual(first);
+    await expect(saveMessage({ ...params, text: "Different" })).rejects.toBeInstanceOf(MessageConflictError);
+    expect((await getMessages(room)).filter((message) => message.id === params.message_id)).toHaveLength(1);
   });
 
   it("should list user conversations", async () => {

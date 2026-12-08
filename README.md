@@ -9,7 +9,41 @@ One repository containing all parts of this project.
 
 ## Development
 
-Each component retains its original files and dependencies. Run its existing setup and development commands from that component directory. See its README and package files. Services remain independently configured. Deployment root directories must point to the relevant component.
+Use Node.js 22 or newer for the frontend, Bun 1.3 or newer for the backend, and a local MongoDB server. The cloud setup was verified with Node.js 24, Bun 1.4.5, and MongoDB 8.0. Redis is optional for local development.
+
+1. Start MongoDB on loopback, for example with Docker.
+
+   ```sh
+   docker run -d --name whispr-mongo -p 127.0.0.1:27017:27017 \
+     -v whispr-mongo-data:/data/db mongo:8.0
+   ```
+
+   If the container already exists, use `docker start whispr-mongo`.
+
+2. Start the API from the repository root in one terminal. This generates a local signing key for the process, so log in again after a restart.
+
+   ```sh
+   cd backend
+   bun install --frozen-lockfile
+   export SECRET_KEY="$(openssl rand -hex 32)"
+   HOST=127.0.0.1 PORT=3001 MONGODB_URI=mongodb://127.0.0.1:27017 \
+     MONGODB_DB_NAME=whispr USE_IN_MEMORY_CHANNEL_LAYER=true bun run dev
+   ```
+
+3. Start the frontend from the repository root in a second terminal.
+
+   ```sh
+   cd frontend
+   npm ci
+   BROWSER=none HOST=127.0.0.1 PORT=3000 \
+     REACT_APP_BACKEND_URL=http://127.0.0.1:3001 npm start
+   ```
+
+Check that `GET /api/health/` on port 3001 reports `mongodb.status: connected`. Open `/worldchat` on port 3000 in two browser sessions, send a message, then reload the receiving session to check persistence.
+
+Run `bun test` from `backend/` with a generated `SECRET_KEY`, `USE_IN_MEMORY_CHANNEL_LAYER=true`, and a disposable MongoDB instance at `MONGODB_URI`. Use the database name `whispr`, which the tests assert. Run `npm run build` from `frontend/` with the backend URL for the intended environment.
+
+See [Security](SECURITY.md) before exposing the services beyond loopback.
 
 ## Preserved history
 

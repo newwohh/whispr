@@ -26,111 +26,49 @@ This is the backend repository for **Whispr**, a real-time chat application powe
 
 ## Getting Started
 
-### 1. Prerequisites
-- [Bun](https://bun.sh) (`v1.2+`)
-- MongoDB (running locally or via MongoDB Atlas)
-- Redis (optional, for multi-node clustering)
+Follow the [root development guide](../README.md#development) to start MongoDB and the API, configure a local signing key, and run tests. `bun run dev` enables watch mode. `bun start` runs without watch mode. The server defaults to port 8000. The cloud setup uses 3001.
 
-### 2. Install Dependencies
-```bash
-bun install
-```
+## Messaging protocol
 
-### 3. Run Development Server
-```bash
-bun run dev
-# Or production mode
-bun start
-```
+Whispr uses [RFC 6455 WebSockets](https://www.rfc-editor.org/rfc/rfc6455) with application-specific JSON text frames. Deploy the API over HTTPS and WebSockets over WSS. Configure the frontend with `REACT_APP_BACKEND_URL` and, when WebSockets use a separate origin, `REACT_APP_WS_URL`. Configure the reverse proxy to forward WebSocket upgrades.
 
-### 4. Run Tests
-```bash
-bun test
-```
+### Connections and events
 
----
+| WebSocket path | Access |
+| --- | --- |
+| `/ws/chat/` or `/ws/chat/world/` | Public World Chat with unverified display names |
+| `/ws/chat/public-<name>/` | Public named rooms. The suffix accepts 1–64 ASCII letters, digits, underscores, or hyphens. |
+| `/ws/chat/direct/<account-id>/` | Direct chat with the specified account. First reply to `auth_required` with `{"type":"authenticate","accessToken":"…"}`. |
 
-## WebSocket API Reference
+Wait for `connection_established` before sending. Invalid private sessions close with code 1008. Tokens belong in the authentication event or HTTP Authorization header. Never include them in connection URLs or logs.
 
-Connect to WebSocket at:
-- `ws://localhost:8000/ws/chat/<room_name>/`
-- `ws://localhost:8000/ws/chat/` (defaults to `world` room)
+| Client event | Server behavior |
+| --- | --- |
+| `{"type":"chat_message","id":"<client UUID>","text":"Hello"}` | Stores the message, broadcasts `chat_message`, and acknowledges the sender with `ack` containing the ID and stored message. Public clients may add a display name in `senderId`. Private senders come from the authenticated session. |
+| `{"type":"fetch_history","limit":100}` | Returns a `history` event with the newest messages, oldest first within that window. The maximum window is 200. |
+| `{"type":"typing","is_typing":true}` | Sends a transient typing event to other sockets in the room on the same server. |
+| `{"type":"ping"}` | Returns `pong`. |
+| Invalid event or send | Returns `error` with a machine-readable `code` and the message ID when available. |
 
-### 1. Send Message
-```json
-{
-  "type": "chat_message",
-  "text": "Hello world!",
-  "senderId": "alice",
-  "recipientId": "bob"
-}
-```
+Both transports accept up to 4,000 characters per message using JavaScript string length and 32 KiB per request or WebSocket frame. Retry an unacknowledged send with the original ID and payload. A matching retry returns the stored record. Reusing an ID for different content returns a conflict. Clients merge broadcasts, acknowledgements, and history by message ID. The browser uses heartbeat checks and exponential reconnect backoff with jitter.
 
-### 2. Receive Message Broadcast
-```json
-{
-  "type": "chat_message",
-  "id": "uuid-here",
-  "text": "Hello world!",
-  "message": "Hello world!",
-  "senderId": "alice",
-  "username": "alice",
-  "recipientId": "bob",
-  "date": "2026-10-13T16:45:00.000Z",
-  "room_id": "world"
-}
-```
+An acknowledgement confirms server persistence. Realtime broadcasts may be repeated, and reconnects recover the most recent history window. Recipient delivery and read receipts have no application events in this version.
 
-### 3. Typing Indicator
-Send:
-```json
-{
-  "type": "typing",
-  "username": "alice",
-  "is_typing": true
-}
-```
-Broadcast received by other participants in room:
-```json
-{
-  "type": "typing",
-  "username": "alice",
-  "is_typing": true,
-  "room": "world"
-}
-```
+### HTTP endpoints
 
-### 4. Heartbeat (Ping/Pong)
-Send:
-```json
-{ "type": "ping" }
-```
-Response:
-```json
-{ "type": "pong" }
-```
+| Method | Endpoint | Access |
+| --- | --- | --- |
+| GET | `/api/health/` | Public health check |
+| POST | `/api/signup/`, `/api/login/` | Create an account or obtain tokens |
+| GET, POST | `/api/messages/` | World Chat by default. The `room` query parameter or POST field can name a public room. |
+| GET, POST | `/api/chats/<public-room>/messages/` | Public named room |
+| GET, POST | `/api/chats/direct/<account-id>/messages/` | Bearer access token. The pair is the signed-in account and the specified recipient. |
+| GET | `/api/chats/` | Bearer access token. Returns the signed-in account's direct conversations. |
 
----
-
-## REST API Endpoints
-
-| Method | Endpoint | Description |
-|---|---|---|
-| `GET` | `/api/health/` | Health check for server and MongoDB connection |
-| `POST` | `/api/signup/` | User registration |
-| `POST` | `/api/login/` | User login & JWT issuance |
-| `GET` | `/api/messages/?room=world` | Fetch messages from MongoDB for world or specified room |
-| `POST` | `/api/messages/` | Send message to world chat & broadcast over WebSockets |
-| `GET` | `/api/chats/` | List all conversations or filter by `?username=<name>` |
-| `GET` | `/api/chats/<room_id>/messages/` | Get message history for a specific room |
-| `POST` | `/api/chats/<room_id>/messages/` | Post message to room & broadcast over WebSockets |
-| `GET` | `/api/chats/direct/<other_user>/messages/?user=<current_user>` | Get 1-on-1 messages between users |
-| `POST` | `/api/chats/direct/<other_user>/messages/` | Send 1-on-1 message & broadcast over WebSockets |
-
----
+The authenticated direct-message and new named-room collections are separate from legacy data. World Chat keeps its existing history. Old direct-message and named-room records remain in the database for a reviewed migration. The prior display-name room scheme could combine unrelated conversations, so migration must verify participants before importing any history.
 
 ## Running Tests
-Run the automated test suite covering MongoDB, REST APIs, and WebSockets:
+With the disposable MongoDB instance and environment variables from the [root development guide](../README.md#development), run:
 ```bash
 bun test
 ```
