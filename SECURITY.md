@@ -6,7 +6,7 @@ Do not commit credentials, environment files, database dumps, or account records
 
 Direct messages require a server-verified access token on both HTTP and WebSockets. The room uses stable account IDs, and private history is separated from legacy records. Keep old endpoints out of service when deploying the updated API. Any legacy history migration requires verified ownership because earlier room IDs could collide.
 
-Google sign-in currently updates browser state using decoded claims. Google and demo sessions can use World Chat, while private messaging requires a Whispr account session. A Google account integration needs server-side credential verification before it can issue Whispr tokens.
+Google sign-in verifies the ID token on the server and binds the Whispr account to Google's stable subject ID. An existing password account must continue using its password. A matching email alone cannot link an account.
 
 Serve the frontend over HTTPS and the API over HTTPS/WSS. Configure a strong signing key and enforce rate limits and abuse controls at the public ingress. Message bodies are stored by the server. World Chat display names are self-reported.
 

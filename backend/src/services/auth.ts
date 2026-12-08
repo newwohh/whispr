@@ -15,6 +15,7 @@ const secretKeyBytes = new TextEncoder().encode(CONFIG.SECRET_KEY);
  * Verify password against either Django's pbkdf2_sha256 format or Bun's native bcrypt/argon2 format.
  */
 export async function verifyPassword(password: string, storedHash: string): Promise<boolean> {
+  if (storedHash === "!") return false;
   if (storedHash.startsWith("pbkdf2_sha256$")) {
     const parts = storedHash.split("$");
     if (parts.length === 4) {

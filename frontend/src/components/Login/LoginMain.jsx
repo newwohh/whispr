@@ -17,13 +17,14 @@ import { backendBaseUrl } from "../../constants/constants";
 import { setUserLocally } from "../../handlers/setLocalStorage";
 import { ChatsContext } from "../../context/ChatContext";
 import { GoogleOAuthProvider, GoogleLogin } from "@react-oauth/google";
-import jwt_decode from "jwt-decode";
 import logo from "../../assets/diamond.png";
 import EmailOutlinedIcon from "@mui/icons-material/EmailOutlined";
 import LockOutlinedIcon from "@mui/icons-material/LockOutlined";
 import VisibilityOutlinedIcon from "@mui/icons-material/VisibilityOutlined";
 import VisibilityOffOutlinedIcon from "@mui/icons-material/VisibilityOffOutlined";
 import ArrowBackRoundedIcon from "@mui/icons-material/ArrowBackRounded";
+
+const googleClientId = process.env.REACT_APP_GOOGLE_OAUTH_CLIENT_ID?.trim();
 
 function LoginMain() {
   const [email, setEmail] = useState("");
@@ -71,6 +72,32 @@ function LoginMain() {
     } catch (error) {
       console.error("Login request failed:", error);
       setErrorMsg("Unable to reach authentication server. Please check your network or try again.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleGoogleLogin = async ({ credential }) => {
+    if (!credential || loading) return;
+
+    setErrorMsg("");
+    setLoading(true);
+    try {
+      const response = await fetch(backendBaseUrl + "/api/login/google/", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ credential }),
+      });
+      const session = await response.json();
+      if (!response.ok || !session.token?.access) {
+        setErrorMsg(session.message || "Google sign-in was unsuccessful.");
+        return;
+      }
+      setUserLocally(session);
+      setUser(session);
+      navigate(redirectTarget, { replace: true });
+    } catch {
+      setErrorMsg("Unable to complete Google sign-in. Please try again.");
     } finally {
       setLoading(false);
     }
@@ -278,45 +305,25 @@ function LoginMain() {
             </Button>
           </Box>
 
-          <Divider sx={{ my: 3, borderColor: "rgba(255, 255, 255, 0.1)" }}>
-            <Typography variant="caption" sx={{ color: "#71717a", px: 1 }}>
-              or continue with
-            </Typography>
-          </Divider>
-
-          <Box sx={{ display: "flex", justifyContent: "center" }}>
-            <GoogleOAuthProvider clientId={`${process.env.REACT_APP_GOOGLE_OAUTH_CLIENT_ID || "demo"}`}>
-              <GoogleLogin
-                theme="filled_black"
-                shape="pill"
-                onSuccess={(credentialResponse) => {
-                  try {
-                    const decoded = jwt_decode(credentialResponse.credential);
-                    const googleUser = {
-                      user: {
-                        name: decoded.name || "Google User",
-                        id: decoded.sub || "google-id",
-                        email: decoded.email,
-                      },
-                      users: [
-                        { name: "Sarah Connor", id: "101" },
-                        { name: "Alex Rivera", id: "102" },
-                        { name: "Elena Rostova", id: "103" },
-                      ],
-                    };
-                    setUserLocally(googleUser);
-                    if (setUser) setUser(googleUser);
-                    navigate(redirectTarget, { replace: true });
-                  } catch (e) {
-                    console.error("Google token decode failed:", e);
-                  }
-                }}
-                onError={() => {
-                  setErrorMsg("Google sign-in was unsuccessful.");
-                }}
-              />
-            </GoogleOAuthProvider>
-          </Box>
+          {googleClientId && (
+            <>
+              <Divider sx={{ my: 3, borderColor: "rgba(255, 255, 255, 0.1)" }}>
+                <Typography variant="caption" sx={{ color: "#71717a", px: 1 }}>
+                  or continue with
+                </Typography>
+              </Divider>
+              <Box sx={{ display: "flex", justifyContent: "center" }}>
+                <GoogleOAuthProvider clientId={googleClientId}>
+                  <GoogleLogin
+                    theme="filled_black"
+                    shape="pill"
+                    onSuccess={handleGoogleLogin}
+                    onError={() => setErrorMsg("Google sign-in was unsuccessful.")}
+                  />
+                </GoogleOAuthProvider>
+              </Box>
+            </>
+          )}
 
           <Box sx={{ textAlign: "center", mt: 3 }}>
             <Typography variant="body2" sx={{ color: "#a1a1aa", fontSize: "0.875rem" }}>

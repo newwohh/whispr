@@ -3,6 +3,7 @@ import { resolve } from "path";
 export const CONFIG = {
   PORT: parseInt(process.env.PORT || "8000", 10),
   HOST: process.env.HOST || "0.0.0.0",
+  GOOGLE_OAUTH_CLIENT_ID: process.env.GOOGLE_OAUTH_CLIENT_ID?.trim() || "",
   SECRET_KEY: process.env.SECRET_KEY || "",
   SQLITE_PATH: process.env.SQLITE_PATH || resolve(process.cwd(), "db.sqlite3"),
   MONGODB_URI: process.env.MONGODB_URI || "",

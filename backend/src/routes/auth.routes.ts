@@ -1,10 +1,14 @@
+import { CONFIG } from "../config";
+import type { UserRecord } from "../types";
+import { verifyGoogleCredential } from "../services/google";
 import { Hono } from "hono";
+import { bodyLimit } from "hono/body-limit";
 import {
   authenticateUser,
   getTokensForUser,
   registerUser,
 } from "../services/auth";
-import { findUserByEmail, getAllUsers } from "../db/sqlite";
+import { findOrCreateGoogleUser, findUserByEmail, getAllUsers, updateLastLogin } from "../db/sqlite";
 
 export const authRouter = new Hono();
 
@@ -106,21 +110,35 @@ authRouter.post("/login", async (c) => {
     );
   }
 
-  const token = await getTokensForUser(user);
-  const allUsers = getAllUsers();
+  return c.json(await loginResponse(user));
+});
 
-  return c.json(
-    {
-      token,
-      user: {
-        id: user.id,
-        username: user.email,
-        email: user.email,
-        name: user.name,
-      },
-      users: allUsers,
-      msg: "login success",
-    },
-    200
-  );
+async function loginResponse(user: UserRecord) {
+  return {
+    token: await getTokensForUser(user),
+    user: { id: user.id, username: user.email, email: user.email, name: user.name },
+    users: getAllUsers(),
+    msg: "login success",
+  };
+}
+
+authRouter.post("/login/google", bodyLimit({ maxSize: 12 * 1024 }), async (c) => {
+  if (!CONFIG.GOOGLE_OAUTH_CLIENT_ID) return c.json({ message: "Google sign-in is unavailable." }, 503);
+
+  const body = await c.req.json().catch(() => null);
+  const credential = body?.credential;
+  if (typeof credential !== "string" || !credential || credential.length > 8192) {
+    return c.json({ message: "Google credential is required." }, 400);
+  }
+
+  const identity = await verifyGoogleCredential(credential);
+  if (!identity) return c.json({ message: "Google sign-in could not be verified." }, 401);
+
+  const user = findOrCreateGoogleUser(identity.subject, identity.email, identity.name);
+  if (!user) return c.json({ message: "An account already uses this email. Use its original sign-in method." }, 409);
+  if (!user.is_active) return c.json({ message: "This account is inactive." }, 403);
+
+  updateLastLogin(user.id);
+  c.header("Cache-Control", "no-store");
+  return c.json(await loginResponse(user));
 });

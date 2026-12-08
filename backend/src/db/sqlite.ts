@@ -15,6 +15,7 @@ export function getSqliteDb(): Database {
   if (!dbInstance) {
     const dbPath = process.env.SQLITE_PATH || CONFIG.SQLITE_PATH;
     dbInstance = new Database(dbPath, { create: true });
+    dbInstance.run("PRAGMA foreign_keys = ON");
     // Ensure app_user table exists if running fresh
     dbInstance.run(`
       CREATE TABLE IF NOT EXISTS "app_user" (
@@ -28,6 +29,10 @@ export function getSqliteDb(): Database {
         "created_at" datetime NOT NULL,
         "updated_at" datetime NOT NULL,
         "tc" varchar(11) NULL
+      );
+      CREATE TABLE IF NOT EXISTS "app_google_identity" (
+        "subject" TEXT PRIMARY KEY NOT NULL,
+        "user_id" INTEGER NOT NULL UNIQUE REFERENCES app_user(id) ON DELETE CASCADE
       );
     `);
   }
@@ -110,4 +115,19 @@ export function updateLastLogin(userId: number): void {
     now,
     userId,
   ]);
+}
+
+export function findOrCreateGoogleUser(subject: string, email: string, name: string): UserRecord | null {
+  const db = getSqliteDb();
+  return db.transaction(() => {
+    const identity = db.query<{ user_id: number }, [string]>(
+      "SELECT user_id FROM app_google_identity WHERE subject = ?"
+    ).get(subject);
+    if (identity) return findUserById(identity.user_id);
+    if (findUserByEmail(email)) return null;
+
+    const user = createUser(email, name, "!", null);
+    db.run("INSERT INTO app_google_identity (subject, user_id) VALUES (?, ?)", [subject, user.id]);
+    return user;
+  }).immediate();
 }
