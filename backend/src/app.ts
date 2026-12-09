@@ -3,6 +3,8 @@ import { cors } from "hono/cors";
 import { logger } from "hono/logger";
 import { authRouter } from "./routes/auth.routes";
 import { chatRouter } from "./routes/chat.routes";
+import { billingRouter } from "./routes/billing.routes";
+import { marketsRouter } from "./routes/markets.routes";
 import { healthRouter } from "./routes/health.routes";
 
 export const app = new Hono();
@@ -20,6 +22,8 @@ app.use(
 
 // Mount API routes under /api
 app.route("/api", authRouter);
+app.route("/api", marketsRouter);
+app.route("/api", billingRouter);
 app.route("/api", chatRouter);
 app.route("/api", healthRouter);
 

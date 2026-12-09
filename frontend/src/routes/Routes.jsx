@@ -2,6 +2,8 @@ import React, { useState, useEffect } from "react";
 import { Route, Routes as Router, useLocation } from "react-router-dom";
 import Login from "../pages/Login";
 import Signup from "../pages/Signup";
+import Markets from "../pages/Markets";
+import Billing from "../pages/Billing";
 import Landing from "../pages/Landing";
 import Chat from "../pages/Chat";
 import { AnimatePresence } from "framer-motion";
@@ -46,7 +48,10 @@ function Routes() {
       <UserContext.Provider value={{ selectedUser, setSelectedUser }}>
         <ChatsContext.Provider value={{ user, setUser }}>
           <Router location={location} key={location.pathname}>
-            <Route path="/" element={<Landing />} />
+            <Route path="/" element={<Markets />} />
+            <Route path="/markets" element={<Markets />} />
+            <Route path="/billing" element={<Billing />} />
+            <Route path="/about" element={<Landing />} />
             <Route path="/login" element={<Login />} />
             <Route path="/signup" element={<Signup />} />
             <Route

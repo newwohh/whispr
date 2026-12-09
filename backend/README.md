@@ -28,6 +28,24 @@ This is the backend repository for **Whispr**, a real-time chat application powe
 
 Follow the [root development guide](../README.md#development) to start MongoDB and the API, configure a local signing key, and run tests. `bun run dev` enables watch mode. `bun start` runs without watch mode. The server defaults to port 8000. The cloud setup uses 3001.
 
+## Market feeds and billing
+
+Set these in an ignored `backend/.env`. Keep provider keys out of the frontend.
+
+| Setting | Purpose |
+| --- | --- |
+| `TWELVE_DATA_API_KEY` | Quotes for the stock, forex, and crypto watchlists |
+| `NEWS_API_KEY` | English market headlines from NewsAPI |
+| `STRIPE_SECRET_KEY` | Stripe server key. Start in test mode. |
+| `STRIPE_PRICE_ID` | Active, fixed-price recurring Stripe Price |
+| `APP_ORIGIN` | Exact frontend origin for Stripe return links. Use HTTPS in production. |
+
+The browser refreshes quotes every minute and news every five minutes. Quote times come from Twelve Data. Refresh cadence does not determine exchange latency, market hours, or provider plan delays. Check both vendors' production plans and redistribution terms for the instruments and news displayed.
+
+Enable the Stripe Customer Portal and keep test and live account databases separate. Billing requires a Whispr account. Checkout and the Customer Portal are hosted by Stripe. The app queries Stripe for subscription status, including after checkout, and does not grant access based on the return URL. No webhook is needed for the current status page. Market data remains public.
+
+The API needs HTTPS access to `api.twelvedata.com`, `newsapi.org`, and `api.stripe.com`. The browser needs access to Stripe-hosted Checkout and Portal pages for payments.
+
 ## Messaging protocol
 
 Whispr uses [RFC 6455 WebSockets](https://www.rfc-editor.org/rfc/rfc6455) with application-specific JSON text frames. Deploy the API over HTTPS and WebSockets over WSS. Configure the frontend with `REACT_APP_BACKEND_URL` and, when WebSockets use a separate origin, `REACT_APP_WS_URL`. Configure the reverse proxy to forward WebSocket upgrades.

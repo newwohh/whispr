@@ -1,0 +1,69 @@
+.markets-app {
+  --market-bg: #f5f5f0;
+  --market-panel: #fff;
+  --market-ink: #18221d;
+  --market-muted: #53635b;
+  --market-line: #dce2db;
+  --market-accent: #154936;
+  min-height: 100dvh;
+  background: var(--market-bg);
+  color: var(--market-ink);
+  font-family: Inter, system-ui, sans-serif;
+  font-size: 15px;
+}
+.markets-app * { box-sizing: border-box; }
+.markets-header { border-bottom: 1px solid var(--market-line); background: var(--market-panel); }
+.markets-header-inner, .markets-main { width: min(100% - 48px, 1220px); margin: 0 auto; }
+.markets-header-inner { min-height: 70px; display: flex; align-items: center; gap: 36px; }
+.markets-brand { display: flex; align-items: center; gap: 9px; font-size: 21px; font-weight: 750; letter-spacing: -.05em; }
+.markets-brand img { width: 27px; height: 27px; object-fit: contain; background: #19251f; border-radius: 6px; padding: 3px; }
+.markets-app a { color: inherit; text-decoration: none; }
+.markets-nav, .markets-account { display: flex; align-items: center; gap: 20px; }
+.markets-nav a { color: var(--market-muted); font-weight: 550; padding-block: 24px; }
+.markets-nav a.active { color: var(--market-accent); box-shadow: inset 0 -3px var(--market-accent); }
+.markets-account { margin-left: auto; }
+.markets-account-name { color: var(--market-muted); max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.markets-app :focus-visible { outline: 2px solid #287450; outline-offset: 4px; }
+.markets-main { padding: 52px 0 64px; }
+.markets-heading { margin-bottom: 30px; }
+.markets-heading h1 { font-size: clamp(42px, 7vw, 72px); letter-spacing: -.075em; line-height: 1; margin: 0 0 14px; }
+.markets-heading p { margin: 0; color: var(--market-muted); font-size: 16px; }
+.markets-filters { display: flex; gap: 6px; width: fit-content; padding: 4px; margin-bottom: 18px; border: 1px solid var(--market-line); border-radius: 10px; background: #e9ede6; }
+.markets-filters button, .markets-button { border: 1px solid transparent; background: transparent; color: inherit; font: inherit; font-weight: 650; border-radius: 7px; padding: 8px 14px; cursor: pointer; }
+.markets-filters button[aria-pressed="true"] { background: var(--market-panel); color: var(--market-accent); border-color: var(--market-line); }
+.markets-button { display: inline-block; border-color: var(--market-line); white-space: nowrap; }
+.markets-button:hover { background: #e9ede6; }
+.markets-button.markets-primary { background: var(--market-accent); color: white; border-color: var(--market-accent); }
+.markets-button:disabled { opacity: .55; cursor: wait; }
+.markets-grid { display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr); gap: 18px; align-items: start; }
+.markets-panel { background: var(--market-panel); border: 1px solid var(--market-line); border-radius: 14px; min-width: 0; }
+.markets-panel-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: 20px 22px; border-bottom: 1px solid var(--market-line); }
+.markets-panel h2 { margin: 0; font-size: 19px; letter-spacing: -.025em; }
+.markets-panel-head span, .markets-footnote, .markets-app small { color: var(--market-muted); font-size: 12px; }
+.markets-table-wrap { overflow-x: auto; }
+.markets-table { border-collapse: collapse; width: 100%; text-align: left; font-variant-numeric: tabular-nums; }
+.markets-table th, .markets-table td { border-bottom: 1px solid var(--market-line); padding: 14px 18px; }
+.markets-table th { font-size: 12px; color: var(--market-muted); }
+.markets-table small, .markets-news small { display: block; margin-top: 3px; }
+.markets-up { color: #14784d; }
+.markets-down { color: #a32e33; }
+.markets-footnote, .markets-notice { margin: 0; padding: 15px 22px; color: var(--market-muted); }
+.markets-news { list-style: none; padding: 0; margin: 0; }
+.markets-news li { padding: 15px 22px; }
+.markets-news li + li { border-top: 1px solid var(--market-line); }
+.markets-news a { font-weight: 650; }
+.markets-news a:hover { text-decoration: underline; }
+.markets-billing { padding: 24px; max-width: 550px; }
+.markets-billing .markets-button { margin: 8px 12px 0 0; }
+.markets-billing .markets-notice { padding: 0; }
+.markets-plan-price { font-size: 28px; font-weight: 700; }
+@media (max-width: 850px) { .markets-grid { grid-template-columns: 1fr; } }
+@media (max-width: 580px) {
+  .markets-header-inner, .markets-main { width: calc(100% - 28px); }
+  .markets-header-inner { column-gap: 14px; flex-wrap: wrap; padding-top: 12px; }
+  .markets-nav { order: 3; width: 100%; }
+  .markets-nav a { padding-block: 12px; }
+  .markets-account-name { display: none; }
+  .markets-main { padding-top: 34px; }
+  .markets-table td, .markets-table th { padding-inline: 12px; }
+}

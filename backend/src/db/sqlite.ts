@@ -34,6 +34,13 @@ export function getSqliteDb(): Database {
         "subject" TEXT PRIMARY KEY NOT NULL,
         "user_id" INTEGER NOT NULL UNIQUE REFERENCES app_user(id) ON DELETE CASCADE
       );
+      CREATE TABLE IF NOT EXISTS "app_billing" (
+        "user_id" INTEGER PRIMARY KEY REFERENCES app_user(id) ON DELETE CASCADE,
+        "account_key" TEXT NOT NULL UNIQUE,
+        "customer_id" TEXT UNIQUE,
+        "checkout_key" TEXT,
+        "checkout_started" INTEGER
+      );
     `);
   }
   return dbInstance;

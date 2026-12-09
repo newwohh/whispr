@@ -1,6 +1,6 @@
 # Whispr
 
-Real-time chat with public rooms and private direct messages. The React frontend connects to a Bun API over WebSockets and HTTP. MongoDB stores messages, and SQLite stores accounts.
+Market quotes and news for stocks, forex, and crypto, with Whispr accounts, Stripe subscriptions, and real-time chat.
 
 ## Development
 
@@ -27,8 +27,8 @@ npm ci
 HOST=127.0.0.1 PORT=3000 REACT_APP_BACKEND_URL=http://127.0.0.1:3001 npm start
 ```
 
-Open `http://127.0.0.1:3000/worldchat` to try public chat.
+Open `http://127.0.0.1:3000` for markets or `/worldchat` for public chat.
 
 Run `bun test` in `backend/` with the same local settings and a disposable MongoDB instance. Run `npm run build` in `frontend/`.
 
-[Messaging protocol](backend/README.md#messaging-protocol) · [Frontend](frontend/README.md) · [Security](SECURITY.md)
+[Market feeds and billing](backend/README.md#market-feeds-and-billing) · [Messaging protocol](backend/README.md#messaging-protocol) · [Frontend](frontend/README.md) · [Security](SECURITY.md)

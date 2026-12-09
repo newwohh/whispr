@@ -36,7 +36,7 @@ function LoginMain() {
   const location = useLocation();
   const { setUser } = useContext(ChatsContext);
 
-  const redirectTarget = location.state?.from?.pathname || "/chat";
+  const redirectTarget = location.state?.from?.pathname || "/";
 
   const loginHandler = async (e) => {
     if (e) e.preventDefault();
